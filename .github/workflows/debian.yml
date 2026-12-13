@@ -1,0 +1,54 @@
+name: Track Debian 13
+on:
+  schedule:
+    - cron: '27 9 * * 2'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: trixie-refresh
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Rebuild on a newer authenticated Debian source
+        run: |
+          mkdir result
+          docker run --rm -v "$PWD/defaults/nautilus/pin:/recipe:ro" -v "$PWD/scripts:/scripts:ro" -v "$PWD/result:/result" debian:13-slim bash /scripts/debian-update.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: hashFiles('result/SHA256SUMS') != ''
+        with:
+          name: nautilus-candidate
+          path: result/
+          retention-days: 10
+          if-no-files-found: error
+  notify:
+    if: always() && github.ref == 'refs/heads/main'
+    needs: check
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ needs.check.result }}
+        run: |
+          set -eu
+          if [ "$STATE" = success ]; then
+            count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.total_count')
+            [ "$count" -gt 0 ] || exit 0
+            title='Nautilus · nueva compilación Debian para probar'
+          else
+            title='Nautilus · revisar compatibilidad con Debian'
+          fi
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          issue=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -1)
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" -R "$GITHUB_REPOSITORY" --body "$url"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "$url"
+          fi

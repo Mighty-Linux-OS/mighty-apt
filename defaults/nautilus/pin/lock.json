@@ -1,0 +1,15 @@
+{
+  "version": "48.3-2+0mighty3",
+  "debian_source_version": "48.3-2",
+  "source_origin": "Debian trixie authenticated APT source",
+  "binary_sha256": "34fb4c3bcc633776302c616dfd94f761bfed56c6506b703d9e6c35a95bcf4655",
+  "files": {
+    "nautilus_48.3-2+0mighty3_amd64.deb": "0c703df499807f480c3d9ca7090add93129fa3cec3452c59869f50890a9974d8",
+    "nautilus-data_48.3-2+0mighty3_all.deb": "2a2bb4f9307a707862bcf9a4eed0cd6fac343650eb8397ad78572936c353dcfa",
+    "libnautilus-extension4_48.3-2+0mighty3_amd64.deb": "e68f020e2f9583db0030d2e9d64124c530a8b76418a23c43844b54fabde66504",
+    "gir1.2-nautilus-4.0_48.3-2+0mighty3_amd64.deb": "df059296b73f240290096cd20d81196c6f787fb16f9a1dc05d270f7a4ab1727d",
+    "nautilus_48.3.orig.tar.xz": "21a2aea005160db083c7a1d4d2c0989b845cc722c04ef9ebb60125a7ec5b393d",
+    "nautilus_48.3-2+0mighty3.debian.tar.xz": "07b1745c2e6a9e6901b0d2da8dc880061c8f2822c9b26bdc9a537f526d122957",
+    "nautilus_48.3-2+0mighty3.dsc": "29b08da7eea9a468f5444977fd52daba594c9bfdb4d35754e3db858abc7339b3"
+  }
+}

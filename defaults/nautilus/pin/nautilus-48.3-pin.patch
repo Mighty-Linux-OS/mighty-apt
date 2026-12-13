@@ -1,0 +1,271 @@
+--- a/src/nautilus-metadata.h
++++ b/src/nautilus-metadata.h
+@@ -29,6 +29,7 @@
+ #include <glib.h>
+ 
+ /* Per-file */
++#define NAUTILUS_METADATA_KEY_MIGHTY_PINNED "mighty-pinned"
+ 
+ #define NAUTILUS_METADATA_KEY_ICON_VIEW_SORT_BY          	"nautilus-icon-view-sort-by"
+ #define NAUTILUS_METADATA_KEY_ICON_VIEW_SORT_REVERSED    	"nautilus-icon-view-sort-reversed"
+--- a/src/nautilus-metadata.c
++++ b/src/nautilus-metadata.c
+@@ -31,6 +31,7 @@
+     NAUTILUS_METADATA_KEY_CUSTOM_ICON,
+     NAUTILUS_METADATA_KEY_CUSTOM_ICON_NAME,
+     NAUTILUS_METADATA_KEY_EMBLEMS,
++    NAUTILUS_METADATA_KEY_MIGHTY_PINNED,
+     NULL
+ };
+ 
+--- a/src/nautilus-file.h
++++ b/src/nautilus-file.h
+@@ -25,6 +25,9 @@
+ #include <gio/gio.h>
+ 
+ #include "nautilus-types.h"
++
++gboolean nautilus_file_is_mighty_pinned (NautilusFile *file);
++gint nautilus_file_compare_mighty_pins (NautilusFile *a, NautilusFile *b);
+ 
+ /* NautilusFile is an object used to represent a single element of a
+  * NautilusDirectory. It's lightweight and relies on NautilusDirectory
+--- a/src/nautilus-file.c
++++ b/src/nautilus-file.c
+@@ -9169,3 +9169,18 @@
+     iface->get_mount = get_mount;
+     iface->can_write = can_write;
+ }
++
++/* Mighty prototype: metadata only, never modify names or contents. */
++gboolean
++nautilus_file_is_mighty_pinned (NautilusFile *file)
++{
++    g_autoptr (GFile) location = nautilus_file_get_location (file);
++    const char *pinned = nautilus_file_get_metadata (file, NAUTILUS_METADATA_KEY_MIGHTY_PINNED, "false");
++    return g_file_is_native (location) && g_strcmp0 (pinned, "true") == 0;
++}
++
++gint
++nautilus_file_compare_mighty_pins (NautilusFile *a, NautilusFile *b)
++{
++    return (gint) nautilus_file_is_mighty_pinned (b) - (gint) nautilus_file_is_mighty_pinned (a);
++}
+--- a/src/nautilus-list-base.h
++++ b/src/nautilus-list-base.h
+@@ -76,4 +76,6 @@
+ 
+ void nautilus_list_base_setup_background_longpress (NautilusListBase *self,
+                                                     GtkWidget * child);
++gboolean nautilus_list_base_mighty_pins_enabled (NautilusListBase *self);
++
+ G_END_DECLS
+--- a/src/nautilus-list-base.c
++++ b/src/nautilus-list-base.c
+@@ -1437,3 +1437,15 @@
+ {
+     NAUTILUS_LIST_BASE_CLASS (G_OBJECT_GET_CLASS (self))->setup_directory (self, directory);
+ }
++
++gboolean
++nautilus_list_base_mighty_pins_enabled (NautilusListBase *self)
++{
++    NautilusListBasePrivate *priv = nautilus_list_base_get_instance_private (self);
++    if (priv->directory_as_file == NULL)
++    {
++        return FALSE;
++    }
++    g_autoptr (GFile) location = nautilus_file_get_location (priv->directory_as_file);
++    return g_file_is_native (location);
++}
+--- a/src/nautilus-grid-view.c
++++ b/src/nautilus-grid-view.c
+@@ -59,6 +59,14 @@
+     file_a = nautilus_view_item_get_file ((NautilusViewItem *) a);
+     file_b = nautilus_view_item_get_file ((NautilusViewItem *) b);
+ 
++    if (nautilus_list_base_mighty_pins_enabled (NAUTILUS_LIST_BASE (self)))
++    {
++        gint pin_order = nautilus_file_compare_mighty_pins (file_a, file_b);
++        if (pin_order != 0)
++        {
++            return pin_order;
++        }
++    }
+     return nautilus_file_compare_for_sort_by_attribute_q (file_a, file_b,
+                                                           self->sort_attribute,
+                                                           self->directories_first,
+--- a/src/nautilus-list-view.c
++++ b/src/nautilus-list-view.c
+@@ -1087,6 +1087,18 @@
+     gtk_widget_activate_action (GTK_WIDGET (self), "slot.reload", NULL);
+ }
+ 
++static gint
++sort_mighty_pins (gconstpointer a, gconstpointer b, gpointer user_data)
++{
++    if (!nautilus_list_base_mighty_pins_enabled (NAUTILUS_LIST_BASE (user_data)))
++    {
++        return 0;
++    }
++    return nautilus_file_compare_mighty_pins (
++        nautilus_view_item_get_file ((NautilusViewItem *) a),
++        nautilus_view_item_get_file ((NautilusViewItem *) b));
++}
++
+ static void
+ on_model_changed (NautilusListView *self)
+ {
+@@ -1098,6 +1110,7 @@
+         GtkSorter *column_view_sorter = gtk_column_view_get_sorter (self->view_ui);
+         g_autoptr (GtkCustomSorter) directories_sorter = NULL;
+ 
++        gtk_multi_sorter_append (sorter, GTK_SORTER (gtk_custom_sorter_new (sort_mighty_pins, self, NULL)));
+         directories_sorter = gtk_custom_sorter_new (sort_directories_func, &self->directories_first, NULL);
+         gtk_multi_sorter_append (sorter, g_object_ref (GTK_SORTER (directories_sorter)));
+         gtk_multi_sorter_append (sorter, g_object_ref (column_view_sorter));
+--- a/src/nautilus-files-view.c
++++ b/src/nautilus-files-view.c
+@@ -1753,6 +1753,28 @@
+ }
+ 
+ static void
++action_mighty_pin (GSimpleAction *action, GVariant *state, gpointer user_data)
++{
++    NautilusFilesView *view = NAUTILUS_FILES_VIEW (user_data);
++    NautilusFilesViewPrivate *priv = nautilus_files_view_get_instance_private (view);
++    g_autoptr (GFile) current = nautilus_file_get_location (priv->directory_as_file);
++    g_autolist (NautilusFile) selection = nautilus_view_get_selection (NAUTILUS_VIEW (view));
++    gboolean pinned = g_str_equal (g_action_get_name (G_ACTION (action)), "mighty-pin");
++    if (!g_file_is_native (current))
++    {
++        return;
++    }
++    for (GList *l = selection; l != NULL; l = l->next)
++    {
++        g_autoptr (GFile) location = nautilus_file_get_location (l->data);
++        if (g_file_is_native (location))
++        {
++            nautilus_file_set_boolean_metadata (l->data, NAUTILUS_METADATA_KEY_MIGHTY_PINNED, pinned);
++        }
++    }
++}
++
++static void
+ action_star (GSimpleAction *action,
+              GVariant      *state,
+              gpointer       user_data)
+@@ -7203,6 +7225,8 @@
+     { .name = "copy-to", .activate = action_copy_to},
+     { .name = "move-to-trash", .activate = action_move_to_trash},
+     { .name = "delete-from-trash", .activate = action_delete },
++    { .name = "mighty-pin", .activate = action_mighty_pin},
++    { .name = "mighty-unpin", .activate = action_mighty_pin},
+     { .name = "star", .activate = action_star},
+     { .name = "unstar", .activate = action_unstar},
+     /* We separate the shortcut and the menu item since we want the shortcut
+@@ -8084,6 +8108,21 @@
+     g_simple_action_set_enabled (G_SIMPLE_ACTION (action),
+                                  mode == NAUTILUS_MODE_BROWSE &&
+                                  show_unstar && selection_contains_starred);
++
++    gboolean any_pinned = FALSE;
++    gboolean any_unpinned = FALSE;
++    gboolean local_selection = selection != NULL && g_file_is_native (current_location);
++    for (l = selection; l != NULL; l = l->next)
++    {
++        g_autoptr (GFile) location = nautilus_file_get_location (l->data);
++        local_selection = local_selection && g_file_is_native (location);
++        any_pinned |= nautilus_file_is_mighty_pinned (l->data);
++        any_unpinned |= !nautilus_file_is_mighty_pinned (l->data);
++    }
++    action = g_action_map_lookup_action (G_ACTION_MAP (view_action_group), "mighty-pin");
++    g_simple_action_set_enabled (G_SIMPLE_ACTION (action), mode == NAUTILUS_MODE_BROWSE && local_selection && any_unpinned);
++    action = g_action_map_lookup_action (G_ACTION_MAP (view_action_group), "mighty-unpin");
++    g_simple_action_set_enabled (G_SIMPLE_ACTION (action), mode == NAUTILUS_MODE_BROWSE && local_selection && any_pinned);
+ 
+     /* Network view actions */
+     gboolean can_remove_recent_server = is_network_view;
+--- a/src/resources/ui/nautilus-files-view-context-menus.ui
++++ b/src/resources/ui/nautilus-files-view-context-menus.ui
+@@ -139,6 +139,19 @@
+         </section>
+       </submenu>
+     </section>
++    <section>
++      <attribute name="show-in-mode">browse</attribute>
++      <item>
++        <attribute name="label" translatable="yes">_Pin to Top</attribute>
++        <attribute name="action">view.mighty-pin</attribute>
++        <attribute name="hidden-when">action-disabled</attribute>
++      </item>
++      <item>
++        <attribute name="label" translatable="yes">_Unpin</attribute>
++        <attribute name="action">view.mighty-unpin</attribute>
++        <attribute name="hidden-when">action-disabled</attribute>
++      </item>
++    </section>
+     <section id="drive-section">
+       <item>
+         <attribute name="label" translatable="yes">_Mount</attribute>
+--- a/po/es.po
++++ b/po/es.po
+@@ -12157,3 +12157,9 @@
+ #~ msgstr ""
+ #~ "Nautilus es un shell gráfico para GNOME que facilita la administración de "
+ #~ "sus archivos y el resto de su sistema."
++
++msgid "_Pin to Top"
++msgstr "_Fijar arriba"
++
++msgid "_Unpin"
++msgstr "_Dejar de fijar"
+--- a/test/automated/displayless/meson.build
++++ b/test/automated/displayless/meson.build
+@@ -1,6 +1,7 @@
+ tracker_sandbox = find_program('localsearch')
+ 
+ tests = [
++  ['test-mighty-pin', ['test-mighty-pin.c']],
+   ['test-directory', [
+     'test-directory.c'
+   ]],
+--- /dev/null
++++ b/test/automated/displayless/test-mighty-pin.c
+@@ -0,0 +1,36 @@
++#include <glib.h>
++#include <nautilus-file.h>
++#include <nautilus-file-utilities.h>
++#include <nautilus-metadata.h>
++
++static void test_pin_metadata (void)
++{
++    g_autoptr (NautilusFile) a = nautilus_file_get_by_uri ("file:///tmp/mighty-pin-a");
++    g_autoptr (NautilusFile) b = nautilus_file_get_by_uri ("file:///tmp/mighty-pin-b");
++    g_assert_false (nautilus_file_is_mighty_pinned (a));
++    g_assert_cmpint (nautilus_file_compare_mighty_pins (a, b), ==, 0);
++    nautilus_file_set_boolean_metadata (b, NAUTILUS_METADATA_KEY_MIGHTY_PINNED, TRUE);
++    g_assert_true (nautilus_file_is_mighty_pinned (b));
++    g_assert_cmpint (nautilus_file_compare_mighty_pins (a, b), >, 0);
++    g_assert_cmpint (nautilus_file_compare_mighty_pins (b, a), <, 0);
++    nautilus_file_set_boolean_metadata (a, NAUTILUS_METADATA_KEY_MIGHTY_PINNED, TRUE);
++    g_assert_cmpint (nautilus_file_compare_mighty_pins (a, b), ==, 0);
++    nautilus_file_set_boolean_metadata (b, NAUTILUS_METADATA_KEY_MIGHTY_PINNED, FALSE);
++    g_assert_false (nautilus_file_is_mighty_pinned (b));
++    nautilus_file_set_metadata (b, NAUTILUS_METADATA_KEY_MIGHTY_PINNED, "false", "invalid");
++    g_assert_false (nautilus_file_is_mighty_pinned (b));
++}
++static void test_remote (void)
++{
++    g_autoptr (NautilusFile) file = nautilus_file_get_by_uri ("sftp://example.invalid/mighty-pin");
++    nautilus_file_set_boolean_metadata (file, NAUTILUS_METADATA_KEY_MIGHTY_PINNED, TRUE);
++    g_assert_false (nautilus_file_is_mighty_pinned (file));
++}
++int main (int argc, char **argv)
++{
++    g_test_init (&argc, &argv, NULL);
++    nautilus_ensure_extension_points ();
++    g_test_add_func ("/mighty-pin/metadata-and-comparison", test_pin_metadata);
++    g_test_add_func ("/mighty-pin/remote-excluded", test_remote);
++    return g_test_run ();
++}

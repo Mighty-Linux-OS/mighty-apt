@@ -1,0 +1,193 @@
+--- a/src/nautilus-files-view.c
++++ b/src/nautilus-files-view.c
+@@ -84,6 +84,7 @@
+ #include "nautilus-ui-utilities.h"
+ #include "nautilus-view.h"
+ #include "nautilus-view-model.h"
++#include "nautilus-window.h"
+ #include "nautilus-tracker-utilities.h"
+ 
+ /* Minimum starting update inverval */
+@@ -6256,6 +6257,131 @@
+     copy_or_move_selection (view, TRUE);
+ }
+ 
++typedef struct
++{
++    NautilusFilesView *view;
++    GList *files;
++    GPtrArray *folders;
++    GtkDropDown *dropdown;
++    gboolean move;
++} TabTransfer;
++
++static void
++tab_transfer_chosen (GObject      *object,
++                     GAsyncResult *result,
++                     gpointer      user_data)
++{
++    TabTransfer *transfer = user_data;
++    const char *response = adw_alert_dialog_choose_finish (ADW_ALERT_DIALOG (object), result);
++    guint index = gtk_drop_down_get_selected (transfer->dropdown);
++    GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (transfer->view));
++
++    if (g_strcmp0 (response, "transfer") == 0 &&
++        index < transfer->folders->len && NAUTILUS_IS_WINDOW (root))
++    {
++        GFile *folder = g_ptr_array_index (transfer->folders, index);
++        for (GList *item = nautilus_window_get_slots (NAUTILUS_WINDOW (root)); item; item = item->next)
++        {
++            GFile *location = nautilus_window_slot_get_location (item->data);
++            if (location != NULL && g_file_equal (location, folder))
++            {
++                g_autofree char *uri = g_file_get_uri (folder);
++                GList *uris = NULL;
++                for (GList *file = transfer->files; file; file = file->next)
++                {
++                    uris = g_list_prepend (uris, nautilus_file_get_uri (file->data));
++                }
++                uris = g_list_reverse (uris);
++                nautilus_files_view_move_copy_items (transfer->view, uris, uri,
++                                                      transfer->move ? GDK_ACTION_MOVE : GDK_ACTION_COPY);
++                g_list_free_full (uris, g_free);
++                break;
++            }
++        }
++    }
++
++    nautilus_file_list_free (transfer->files);
++    g_ptr_array_unref (transfer->folders);
++    g_object_unref (transfer->dropdown);
++    g_object_unref (transfer->view);
++    g_free (transfer);
++}
++
++static void
++action_transfer_to_tab (GSimpleAction *action,
++                        GVariant      *parameter,
++                        gpointer       user_data)
++{
++    NautilusFilesView *view = NAUTILUS_FILES_VIEW (user_data);
++    NautilusFilesViewPrivate *priv = nautilus_files_view_get_instance_private (view);
++    GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (view));
++    g_autoptr (GtkStringList) labels = gtk_string_list_new (NULL);
++    g_autoptr (GPtrArray) folders = g_ptr_array_new_with_free_func (g_object_unref);
++    GFile *origin;
++    GtkWidget *dropdown;
++    AdwAlertDialog *dialog;
++    TabTransfer *transfer;
++    GList *files;
++    gboolean move = g_strcmp0 (g_action_get_name (G_ACTION (action)), "move-to-tab") == 0;
++
++    if (!NAUTILUS_IS_WINDOW (root) || priv->slot == NULL)
++    {
++        return;
++    }
++
++    origin = nautilus_window_slot_get_location (priv->slot);
++    for (GList *item = nautilus_window_get_slots (NAUTILUS_WINDOW (root)); item; item = item->next)
++    {
++        GFile *location = nautilus_window_slot_get_location (item->data);
++        if (item->data == priv->slot || location == NULL ||
++            (origin != NULL && g_file_equal (origin, location)) ||
++            !g_file_is_native (location) ||
++            g_ptr_array_find_with_equal_func (folders, location, (GEqualFunc) g_file_equal, NULL))
++        {
++            continue;
++        }
++        g_autoptr (NautilusFile) file = nautilus_file_get_existing (location);
++        if (file != NULL && nautilus_file_is_directory (file) && nautilus_file_can_write (file))
++        {
++            g_autofree char *label = g_file_get_parse_name (location);
++            gtk_string_list_append (labels, label);
++            g_ptr_array_add (folders, g_object_ref (location));
++        }
++    }
++
++    if (folders->len == 0)
++    {
++        dialog = ADW_ALERT_DIALOG (adw_alert_dialog_new (_("No destination tab"),
++                                   _("Open another writable local folder in this window.")));
++        adw_alert_dialog_add_response (dialog, "close", _("_Close"));
++        adw_dialog_present (ADW_DIALOG (dialog), GTK_WIDGET (view));
++        return;
++    }
++
++    files = nautilus_files_view_get_selection_for_file_transfer (view);
++    if (files == NULL)
++    {
++        return;
++    }
++
++    dialog = ADW_ALERT_DIALOG (adw_alert_dialog_new (move ? _("Move to Another Tab") : _("Copy to Another Tab"),
++                                                    _("Choose the destination folder.")));
++    dropdown = gtk_drop_down_new (G_LIST_MODEL (g_steal_pointer (&labels)), NULL);
++    adw_alert_dialog_set_extra_child (dialog, dropdown);
++    adw_alert_dialog_add_response (dialog, "cancel", _("_Cancel"));
++    adw_alert_dialog_add_response (dialog, "transfer", move ? _("_Move") : _("_Copy"));
++    adw_alert_dialog_set_response_appearance (dialog, "transfer", ADW_RESPONSE_SUGGESTED);
++    adw_alert_dialog_set_close_response (dialog, "cancel");
++
++    transfer = g_new0 (TabTransfer, 1);
++    transfer->view = g_object_ref (view);
++    transfer->files = files;
++    transfer->folders = g_steal_pointer (&folders);
++    transfer->dropdown = g_object_ref (GTK_DROP_DOWN (dropdown));
++    transfer->move = move;
++    adw_alert_dialog_choose (dialog, GTK_WIDGET (view), NULL, tab_transfer_chosen, transfer);
++}
++
+ static void
+ action_paste_files_into (GSimpleAction *action,
+                          GVariant      *state,
+@@ -7223,6 +7349,8 @@
+     { .name = "create-link-in-place-shortcut", .activate = action_create_links_in_place },
+     { .name = "move-to", .activate = action_move_to},
+     { .name = "copy-to", .activate = action_copy_to},
++    { .name = "copy-to-tab", .activate = action_transfer_to_tab },
++    { .name = "move-to-tab", .activate = action_transfer_to_tab },
+     { .name = "move-to-trash", .activate = action_move_to_trash},
+     { .name = "delete-from-trash", .activate = action_delete },
+     { .name = "mighty-pin", .activate = action_mighty_pin},
+@@ -7881,6 +8009,15 @@
+                                  mode == NAUTILUS_MODE_BROWSE &&
+                                  can_move_files && !selection_contains_recent &&
+                                  !selection_contains_starred);
++    action = g_action_map_lookup_action (G_ACTION_MAP (view_action_group),
++                                         "copy-to-tab");
++    g_simple_action_set_enabled (G_SIMPLE_ACTION (action),
++                                 mode == NAUTILUS_MODE_BROWSE && can_copy_files);
++    action = g_action_map_lookup_action (G_ACTION_MAP (view_action_group),
++                                         "move-to-tab");
++    g_simple_action_set_enabled (G_SIMPLE_ACTION (action),
++                                 mode == NAUTILUS_MODE_BROWSE && can_move_files &&
++                                 !selection_contains_recent && !selection_contains_starred);
+     action = g_action_map_lookup_action (G_ACTION_MAP (view_action_group),
+                                          "preview-selection");
+     g_simple_action_set_enabled (G_SIMPLE_ACTION (action), selection != NULL);
+@@ -9993,6 +10130,8 @@
+      * make sure the focus is on the files view.
+      */
+     ADD_SHORTCUT_FOR_ACTION (priv->shortcuts, "view.paste_accel", "<control>v");
++    ADD_SHORTCUT_FOR_ACTION (priv->shortcuts, "view.copy-to-tab", "<control><alt>c");
++    ADD_SHORTCUT_FOR_ACTION (priv->shortcuts, "view.move-to-tab", "<control><alt>m");
+     ADD_SHORTCUT_FOR_ACTION (priv->shortcuts, "view.new-folder", "<control><shift>n");
+     ADD_SHORTCUT_FOR_ACTION (priv->shortcuts, "view.select-pattern", "<control>s");
+     ADD_SHORTCUT_FOR_ACTION (priv->shortcuts, "view.zoom-standard", "<control>0|<control>KP_0");
+--- a/src/resources/ui/nautilus-files-view-context-menus.ui
++++ b/src/resources/ui/nautilus-files-view-context-menus.ui
+@@ -203,6 +203,14 @@
+         <attribute name="label" translatable="yes">Copy to…</attribute>
+         <attribute name="action">view.copy-to</attribute>
+       </item>
++      <item>
++        <attribute name="label" translatable="yes">Copy to Another Tab…</attribute>
++        <attribute name="action">view.copy-to-tab</attribute>
++      </item>
++      <item>
++        <attribute name="label" translatable="yes">Move to Another Tab…</attribute>
++        <attribute name="action">view.move-to-tab</attribute>
++      </item>
+     </section>
+     <section id="file-actions-section">
+       <attribute name="show-in-view">normal</attribute>

@@ -1,0 +1,90 @@
+--- a/src/nautilus-grid-cell.c
++++ b/src/nautilus-grid-cell.c
+@@ -22,6 +22,7 @@
+     GtkWidget *icon_bin;
+     GtkWidget *icon;
+     GtkWidget *emblems_box;
++    GtkLabel *label;
+     GtkWidget *first_caption;
+     GtkWidget *second_caption;
+     GtkWidget *third_caption;
+@@ -141,8 +142,26 @@
+ }
+ 
+ static void
++update_mighty_pin_weight (NautilusGridCell *self)
++{
++    g_autoptr (NautilusViewItem) item = nautilus_view_cell_get_item (NAUTILUS_VIEW_CELL (self));
++    if (item == NULL)
++    {
++        return;
++    }
++    NautilusFile *file = nautilus_view_item_get_file (item);
++    PangoAttrList *existing = gtk_label_get_attributes (self->label);
++    g_autoptr (PangoAttrList) attrs = existing != NULL ? pango_attr_list_copy (existing) : pango_attr_list_new ();
++    gboolean bold = nautilus_file_is_directory (file) && nautilus_file_is_mighty_pinned (file);
++    /* Explicitly reset normal weight for recycled cells and unpinned folders. */
++    pango_attr_list_change (attrs, pango_attr_weight_new (bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL));
++    gtk_label_set_attributes (self->label, attrs);
++}
++
++static void
+ on_file_changed (NautilusGridCell *self)
+ {
++    update_mighty_pin_weight (self);
+     update_icon (self);
+     update_emblems (self);
+     update_captions (self);
+@@ -278,6 +297,7 @@
+     gtk_widget_class_bind_template_child (widget_class, NautilusGridCell, icon_bin);
+     gtk_widget_class_bind_template_child (widget_class, NautilusGridCell, icon);
+     gtk_widget_class_bind_template_child (widget_class, NautilusGridCell, emblems_box);
++    gtk_widget_class_bind_template_child (widget_class, NautilusGridCell, label);
+     gtk_widget_class_bind_template_child (widget_class, NautilusGridCell, first_caption);
+     gtk_widget_class_bind_template_child (widget_class, NautilusGridCell, second_caption);
+     gtk_widget_class_bind_template_child (widget_class, NautilusGridCell, third_caption);
+--- a/src/nautilus-name-cell.c
++++ b/src/nautilus-name-cell.c
+@@ -27,6 +27,7 @@
+     GtkWidget *spinner;
+     GtkWidget *icon;
+     GtkWidget *emblems_box;
++    GtkLabel *label;
+     GtkWidget *snippet_button;
+     GtkLabel *snippet;
+     GtkWidget *path;
+@@ -212,8 +213,26 @@
+ }
+ 
+ static void
++update_mighty_pin_weight (NautilusNameCell *self)
++{
++    g_autoptr (NautilusViewItem) item = nautilus_view_cell_get_item (NAUTILUS_VIEW_CELL (self));
++    if (item == NULL)
++    {
++        return;
++    }
++    NautilusFile *file = nautilus_view_item_get_file (item);
++    PangoAttrList *existing = gtk_label_get_attributes (self->label);
++    g_autoptr (PangoAttrList) attrs = existing != NULL ? pango_attr_list_copy (existing) : pango_attr_list_new ();
++    gboolean bold = nautilus_file_is_directory (file) && nautilus_file_is_mighty_pinned (file);
++    /* Explicitly reset normal weight for recycled cells and unpinned folders. */
++    pango_attr_list_change (attrs, pango_attr_weight_new (bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL));
++    gtk_label_set_attributes (self->label, attrs);
++}
++
++static void
+ on_file_changed (NautilusNameCell *self)
+ {
++    update_mighty_pin_weight (self);
+     update_icon (self);
+     update_labels (self);
+     update_emblems (self);
+@@ -409,6 +428,7 @@
+     gtk_widget_class_bind_template_child (widget_class, NautilusNameCell, spinner);
+     gtk_widget_class_bind_template_child (widget_class, NautilusNameCell, icon);
+     gtk_widget_class_bind_template_child (widget_class, NautilusNameCell, emblems_box);
++    gtk_widget_class_bind_template_child (widget_class, NautilusNameCell, label);
+     gtk_widget_class_bind_template_child (widget_class, NautilusNameCell, snippet_button);
+     gtk_widget_class_bind_template_child (widget_class, NautilusNameCell, snippet);
+     gtk_widget_class_bind_template_child (widget_class, NautilusNameCell, path);

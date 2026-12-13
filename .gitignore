@@ -1,0 +1,11 @@
+/local-check/
+/import/
+/site/
+/build/
+/work/
+*.key
+*.asc
+*.pem
+*.gpg
+.env*
+__pycache__/
