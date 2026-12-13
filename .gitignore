@@ -9,3 +9,4 @@
 *.gpg
 .env*
 __pycache__/
+/inputs/
